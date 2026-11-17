@@ -237,6 +237,9 @@ textarea,input[type=text]{width:100%;font-family:var(--han);font-size:19px;paddi
 .rowstrip{margin:0 0 13px}
 .rc-h{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:12.5px;
       color:var(--ink-3);font-weight:800;flex-wrap:wrap}
+.rc-h .cnt{min-width:30px;height:30px;margin:0 4px;padding:0;border-radius:8px;font-size:17px;line-height:1}
+.rc-h .cnt[disabled]{opacity:.35}
+.rc-h b{display:inline-block;min-width:14px;text-align:center;font-size:14px;color:var(--ink)}
 .rc-h button{font-size:12px;font-weight:700;color:var(--teal);background:var(--teal-soft);
              padding:5px 11px;border-radius:8px}
 .rc-row{display:flex;gap:6px;overflow-x:auto;padding-bottom:5px;-webkit-overflow-scrolling:touch}
@@ -670,6 +673,9 @@ details.parent summary{cursor:pointer;font-size:13px;color:var(--ink-3)}
   <h2 style="font-size:17px;margin-bottom:12px">设置</h2>
   <div class="setrow"><span>朗读读音</span><button class="sw" id="sw-speak" aria-pressed="true" aria-label="朗读读音"></button></div>
   <div class="setrow"><span>提示音效</span><button class="sw" id="sw-sound" aria-pressed="true" aria-label="提示音效"></button></div>
+  <div class="setrow"><span>每个字写几格<br><small style="color:var(--ink-3);font-size:12px">练字页开始前也能加减，会记住</small></span>
+    <span style="display:flex;gap:8px;align-items:center">描红 <select id="sel-ntrace" class="sel"></select>
+    默写 <select id="sel-nwrite" class="sel"></select></span></div>
   <div class="setrow"><span>判定宽松<br><small style="color:var(--ink-3);font-size:12px">刚开始建议宽松</small></span><button class="sw" id="sw-easy" aria-pressed="true" aria-label="判定宽松"></button></div>
   <div class="setrow"><span>写字时的语音提示<br><small style="color:var(--ink-3);font-size:12px">起笔提醒、写错提醒、写完的点评。关掉后只看屏幕上的红点和示范</small></span><button class="sw" id="sw-voice" aria-pressed="true" aria-label="写字时的语音提示"></button></div>
   <div class="setrow"><span>起笔点提示<br><small style="color:var(--ink-3);font-size:12px">默写时也标出每笔从哪起</small></span><button class="sw" id="sw-dot" aria-pressed="true" aria-label="起笔点提示"></button></div>
@@ -1584,9 +1590,16 @@ $("#home-body").addEventListener("click",e=>{
 
 /* ── 练习：范字 → 描红 ×N → 默写 ×M ── */
 let writer=null, cur="", curList=[], curIdx=0, ink=[], mistakes=0, gsize=340;
-let plan=[], cellIdx=0, cells=[], nTrace=3, nWrite=3, phase="watch", awaiting=false;
+let plan=[], cellIdx=0, cells=[], phase="watch", awaiting=false;
+/* 每个字描红几格、默写几格：一套设置，平时和改错练习共用，会记住（cfg.nTrace / cfg.nWrite）。
+   2026-11-17 用户：描红和默写太少。之前改错练习写死 1+2 还把「改格数」按钮藏了，
+   而大部分字都在「要多练」里，所以总是 1+2 也调不了。现在练字页开始前能加减，设置里也能调 */
+const CNT={t:{min:0,max:5,def:3,key:"nTrace"}, w:{min:1,max:5,def:3,key:"nWrite"}};
+function cnt(k){ const c=CNT[k], v=cfg[c.key]; return typeof v==="number"&&v>=c.min&&v<=c.max ? v : c.def; }
+function setCnt(k,v){ const c=CNT[k]; cfg[c.key]=Math.max(c.min,Math.min(c.max,v)); save(K.cfg,cfg); }
 /* 改错模式（2026-10-06 用户：听写错了再练时她很烦躁，关了语音也一样——烦的是被反复拦住、每格都被打分）：
-   这个字在「要多练的字」里（听写写错的、或标了多练的）就进改错模式——少写几格（描 1 写 2）、写的过程不出声。
+   这个字在「要多练的字」里（听写写错的、或标了多练的）就进改错模式——写的过程不出声。
+   格数和平时一样（2026-11-17 起；之前写死描 1 写 2，用户嫌太少）。
    平时学新字照旧。assists = 这一行里 app 替她示范了几笔（同一笔错 2 次就替她写，见 assistStroke） */
 let fixMode=false, assists=0, autoStroke=false;
 const INK_W=40;
@@ -1725,7 +1738,7 @@ function setControls(){ setIn.apply(null,["#controls"].concat([].slice.call(argu
 
 function buildPlan(){
   plan=[];
-  const t=fixMode?1:nTrace, w=fixMode?2:nWrite;
+  const t=cnt("t"), w=cnt("w");
   for(let i=0;i<t;i++) plan.push("trace");
   for(let i=0;i<w;i++) plan.push("write");
   cells=[]; cellIdx=0; assists=0;
@@ -1758,13 +1771,19 @@ function renderRow(){
       '<svg viewBox="0 0 1024 1024" aria-hidden="true">'+gridOf(cur)+g+'</svg>'+
       '<span>'+(e?"✓":(kind==="trace"?"描":"写"))+'</span></div>');      /* 写完的格子打勾，不显示星星 */
   });
+  /* 还没开始写（看笔顺这一步）时，格数旁边有加减按钮；写起来以后只显示数字，免得点错把这一行清掉 */
+  const edit=(phase==="watch");
+  const step=(k,label)=>{
+    const n=cnt(k), c=CNT[k];
+    return label+' '+(edit?'<button class="cnt" data-cnt="'+k+'-"'+(n<=c.min?' disabled':'')+' aria-label="'+label+'少一格">−</button>':'')+
+      '<b>'+n+'</b>'+(edit?'<button class="cnt" data-cnt="'+k+'+"'+(n>=c.max?' disabled':'')+' aria-label="'+label+'多一格">+</button>':'')+' 格';
+  };
   $("#rowstrip").innerHTML=
-    '<div class="rc-h"><span>'+(fixMode?'改错练习　·　':'')+'描红 '+plan.filter(k=>k==="trace").length+
-    ' 格　·　默写 '+plan.filter(k=>k==="write").length+' 格</span>'+
-    (fixMode?'':'<button id="rc-n">改格数</button>')+'</div><div class="rc-row">'+parts.join("")+'</div>';
-  const b=$("#rc-n");
-  if(b) b.onclick=()=>{ nTrace=nWrite=(nTrace===3?5:3);
-                        buildPlan(); goWatch(); beep("tap"); };
+    '<div class="rc-h"><span>'+(fixMode?'改错练习　·　':'')+step("t","描红")+'　·　'+step("w","默写")+'</span></div>'+
+    '<div class="rc-row">'+parts.join("")+'</div>';
+  $("#rowstrip").querySelectorAll("[data-cnt]").forEach(function(b){ b.onclick=function(){
+    const k=b.dataset.cnt[0], d=b.dataset.cnt[1]==="+"?1:-1;
+    setCnt(k,cnt(k)+d); beep("tap"); buildPlan(); renderRow(); watchControls(); }; });
 }
 function openChar(ch,list){
   if(!has(ch) && !isLatin(ch)) return;
@@ -1803,8 +1822,12 @@ function goWatch(){
               writer.showOutline(); playStrokes(); }
   paintOverlay(null,false); renderRow();
   $("#hintbar").innerHTML="看清楚<b>每一笔从哪里起笔</b>，再往下走。";
+  watchControls();
+}
+/* 看笔顺这一步的按钮。开始按钮跟着第一格走（描红设成 0 格时直接是默写） */
+function watchControls(){
   setControls(btn("再看一遍","quiet",playStrokes),
-              btn("开始描红 →","",()=>runCell(0)));
+              btn(plan[0]==="trace"?"开始描红 →":"开始默写 →","",()=>runCell(0)));
 }
 function runCell(i){
   if(i>=plan.length) return finishAll();
@@ -2734,7 +2757,15 @@ $("#sel-lesson").onchange=function(){
   cfg.lesson=parseInt(this.value,10)||0; save(K.cfg,cfg);
   renderHome();   /* 可玩的字变了，入口卡的说明也跟着变 */
 };
-$("#btn-set").onclick=function(){ loadVoices(); fillVoiceSel(); fillVoiceSelEn(); fillLessonSel();
+function fillCntSel(){
+  [["#sel-ntrace","t"],["#sel-nwrite","w"]].forEach(function(x){
+    const el=$(x[0]), c=CNT[x[1]]; if(!el) return;
+    let h=""; for(let i=c.min;i<=c.max;i++) h+='<option value="'+i+'">'+i+' 格</option>';
+    el.innerHTML=h; el.value=String(cnt(x[1]));
+    el.onchange=function(){ setCnt(x[1],+el.value); beep("tap"); };
+  });
+}
+$("#btn-set").onclick=function(){ loadVoices(); fillVoiceSel(); fillVoiceSelEn(); fillLessonSel(); fillCntSel();
   const rs=$("#sel-rate");
   rs.value=String(cfg.rate||1);
   if(!rs.value){ rs.value="1"; cfg.rate=1; save(K.cfg,cfg); }  /* 存的档位没了就回正常 */
